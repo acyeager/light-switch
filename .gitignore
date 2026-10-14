@@ -1,0 +1,5 @@
+Build/
+Resources/AppIcon.iconset/
+Resources/AppIcon.tiff
+.DS_Store
+Resources/embedded.provisionprofile
