@@ -46,6 +46,10 @@ lipo -create \
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
+# The App Store rejects any file carrying extended attributes such as com.apple.quarantine
+# (a downloaded provisioning profile has it), so strip them all before signing.
+strip_attrs() { xattr -cr "$APP_DIR"; }
+
 if [[ "${APP_STORE_SIGNING:-0}" == "1" ]]; then
   CODESIGN_IDENTITY="${APP_STORE_APP_IDENTITY:--}"
   PROFILE="${APP_STORE_PROFILE:-$ROOT_DIR/Resources/embedded.provisionprofile}"
@@ -54,6 +58,7 @@ if [[ "${APP_STORE_SIGNING:-0}" == "1" ]]; then
     exit 1
   fi
   cp "$PROFILE" "$CONTENTS_DIR/embedded.provisionprofile"
+  strip_attrs
   codesign --force --sign "$CODESIGN_IDENTITY" --entitlements "$ROOT_DIR/Resources/LightSwitch.entitlements" "$APP_DIR" >/dev/null
 else
   codesign --force --sign - "$APP_DIR" >/dev/null
