@@ -45,6 +45,8 @@ lipo -create \
 
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
+# the toggle script the user installs into the app's Application Scripts folder on first launch
+osacompile -o "$RESOURCES_DIR/ToggleAppearance.scpt" "$ROOT_DIR/Resources/ToggleAppearance.applescript"
 
 # The App Store rejects any file carrying extended attributes such as com.apple.quarantine
 # (a downloaded provisioning profile has it), so strip them all before signing.

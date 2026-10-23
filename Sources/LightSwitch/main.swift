@@ -53,8 +53,12 @@ private enum IconStyle: String, CaseIterable {
     }
 }
 
+/// Switches appearance by running a script the user saved into the app's Application Scripts folder.
+/// The sandbox can't send Apple Events to System Events itself, but NSUserAppleScriptTask runs scripts
+/// from that folder outside the sandbox, and only the user can put a script there.
 private final class AppearanceController {
     enum ToggleError: Error {
+        case notInstalled
         case scriptFailed(code: Int, message: String)
 
         var isPermissionDenied: Bool {
@@ -63,33 +67,88 @@ private final class AppearanceController {
         }
     }
 
-    // Compiled once and reused; compiling on every toggle is wasted work.
-    private lazy var toggleScript: NSAppleScript? = {
-        let script = NSAppleScript(source: """
-        tell application "System Events"
-            tell appearance preferences
-                set dark mode to not dark mode
-            end tell
-        end tell
-        """)
-        script?.compileAndReturnError(nil)
-        return script
-    }()
+    static let scriptName = "ToggleAppearance.scpt"
+
+    var scriptsDirectory: URL? {
+        try? FileManager.default.url(for: .applicationScriptsDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+    }
+
+    var installedScriptURL: URL? {
+        scriptsDirectory?.appendingPathComponent(Self.scriptName)
+    }
+
+    var isScriptInstalled: Bool {
+        installedScriptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    }
 
     /// Reads the current system appearance locally, without an Apple Event round trip.
     var isDarkMode: Bool {
         NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    func toggle() throws {
-        var error: NSDictionary?
-        toggleScript?.executeAndReturnError(&error)
-        if let error {
-            throw ToggleError.scriptFailed(
-                code: error[NSAppleScript.errorNumber] as? Int ?? 0,
-                message: error[NSAppleScript.errorMessage] as? String ?? "Unknown error"
-            )
+    func toggle(completion: @escaping (ToggleError?) -> Void) {
+        guard isScriptInstalled, let url = installedScriptURL, let task = try? NSUserAppleScriptTask(url: url) else {
+            completion(.notInstalled)
+            return
         }
+        task.execute(withAppleEvent: nil) { _, error in
+            let failure = error.map { error -> ToggleError in
+                let info = (error as NSError).userInfo
+                return .scriptFailed(
+                    code: info[NSAppleScript.errorNumber] as? Int ?? (error as NSError).code,
+                    message: info[NSAppleScript.errorMessage] as? String ?? error.localizedDescription
+                )
+            }
+            DispatchQueue.main.async { completion(failure) }
+        }
+    }
+
+    /// Asks the user to save the bundled script into the scripts folder (the only way it can get there).
+    func installScript(completion: @escaping (Bool) -> Void) {
+        guard let directory = scriptsDirectory,
+              let bundled = Bundle.main.url(forResource: "ToggleAppearance", withExtension: "scpt") else {
+            completion(false)
+            return
+        }
+        let panel = NSSavePanel()
+        panel.directoryURL = directory
+        panel.nameFieldStringValue = Self.scriptName
+        panel.canCreateDirectories = false
+        panel.showsTagField = false
+        panel.title = "Install Light Switch Script"
+        panel.message = "Click Install to save the script into Light Switch's scripts folder. Don't change the folder."
+        panel.prompt = "Install"
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let chosen = panel.url else {
+            completion(false)
+            return
+        }
+        guard chosen.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else {
+            Self.showAlert(message: "Save it in the folder that was already selected",
+                           detail: "Light Switch can only run the script from its own scripts folder. Choose Set Up Light Switch… from the menu to try again.")
+            completion(false)
+            return
+        }
+        do {
+            let destination = directory.appendingPathComponent(Self.scriptName)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: bundled, to: destination)
+            completion(true)
+        } catch {
+            Self.showAlert(message: "Couldn't install the script", detail: error.localizedDescription)
+            completion(false)
+        }
+    }
+
+    static func showAlert(message: String, detail: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.runModal()
     }
 }
 
@@ -114,6 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async { self?.updateIcon() }
         }
+
+        if !appearanceController.isScriptInstalled {
+            DispatchQueue.main.async { self.runSetup(thenToggle: false) }
+        }
     }
 
     @objc private func statusItemClicked() {
@@ -126,11 +189,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func toggleAppearance() {
-        do {
-            try appearanceController.toggle()
-        } catch let error as AppearanceController.ToggleError {
-            presentError(error)
-        } catch {}
+        appearanceController.toggle { [weak self] error in
+            guard let self, let error else { return }
+            if case .notInstalled = error {
+                self.runSetup(thenToggle: true)
+            } else {
+                self.presentError(error)
+            }
+        }
+    }
+
+    /// One-time setup: explains why, then has the user save the script into the app's scripts folder.
+    private func runSetup(thenToggle: Bool) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "One-time setup"
+        alert.informativeText = "To switch Light and Dark Mode, Light Switch uses a small script that you save into its scripts folder. Click Continue, then click Install in the next window. You only need to do this once."
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Not Now")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        appearanceController.installScript { [weak self] installed in
+            if installed && thenToggle { self?.toggleAppearance() }
+        }
     }
 
     private func updateIcon() {
@@ -154,6 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+
+        if !appearanceController.isScriptInstalled {
+            menu.addItem(NSMenuItem(title: "Set Up Light Switch…", action: #selector(setUpFromMenu), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
 
         menu.addItem(NSMenuItem(
             title: appearanceController.isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode",
@@ -202,6 +287,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleAppearance()
     }
 
+    @objc private func setUpFromMenu() {
+        runSetup(thenToggle: false)
+    }
+
     @objc private func selectIconStyle(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let style = IconStyle(rawValue: raw) else { return }
         IconStyle.current = style
@@ -247,11 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showAlert(message: String, detail: String) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.informativeText = detail
-        alert.runModal()
+        AppearanceController.showAlert(message: message, detail: detail)
     }
 }
 

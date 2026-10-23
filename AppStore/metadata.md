@@ -56,14 +56,10 @@ Data Not Collected.
 4+ (answer "None" to every question).
 
 ## App Sandbox Entitlement Usage Information
-Entitlement key: `com.apple.security.temporary-exception.apple-events`
-
-Values: `com.apple.systemevents`
-
-Usage information: Light Switch sends a single Apple Event to System Events only when the user clicks the menu bar icon or chooses "Switch to Dark/Light Mode" from its menu. This is required because macOS has no public API for changing the system-wide Light/Dark appearance; System Events' "appearance preferences" is the supported way to do it. To test: launch the app, click the half-circle icon in the menu bar, allow the Automation prompt for System Events, and the system appearance switches.
+None. Build 3 removed `com.apple.security.temporary-exception.apple-events` after App Review refused it (2.4.5). The only entitlements are the sandbox and `com.apple.security.files.user-selected.read-write` (for the one-time save panel).
 
 ## Review Notes
-Light Switch is a menu bar app with no Dock icon or window. After launch, look for the half-circle icon in the menu bar. Left-click switches appearance. Right-click opens the menu (icon style, Open at Login, Quit). On first use macOS asks for permission to control System Events; please click Allow.
+Light Switch is a menu bar app with no Dock icon or window. On first launch it shows a one-time setup: click Continue, then Install, to save its small script into the app's own Application Scripts folder (the folder is preselected). The app runs that script with NSUserAppleScriptTask to switch appearance, so it needs no temporary-exception entitlement. Then left-click the half-circle menu bar icon to switch Light/Dark Mode; macOS may ask once to allow control of System Events. Right-click opens the menu (icon style, Open at Login, Quit).
 
 ## Screenshots (2880x1800)
 1. `AppStoreScreenshots/01-one-click-2880x1800.png`
