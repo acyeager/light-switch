@@ -53,9 +53,10 @@ private enum IconStyle: String, CaseIterable {
     }
 }
 
-/// Switches appearance by running a script the user saved into the app's Application Scripts folder.
-/// The sandbox can't send Apple Events to System Events itself, but NSUserAppleScriptTask runs scripts
-/// from that folder outside the sandbox, and only the user can put a script there.
+/// Switches appearance with the bundled ToggleAppearance script.
+/// Direct download (no sandbox): runs it in-process with NSAppleScript, no setup needed.
+/// Sandboxed (App Store build): the sandbox can't send Apple Events to System Events, so it runs a copy the
+/// user saved into the app's Application Scripts folder through NSUserAppleScriptTask.
 private final class AppearanceController {
     enum ToggleError: Error {
         case notInstalled
@@ -68,6 +69,13 @@ private final class AppearanceController {
     }
 
     static let scriptName = "ToggleAppearance.scpt"
+    static let isSandboxed = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+
+    // Loaded and compiled once; only used outside the sandbox.
+    private lazy var bundledScript: NSAppleScript? = {
+        guard let url = Bundle.main.url(forResource: "ToggleAppearance", withExtension: "scpt") else { return nil }
+        return NSAppleScript(contentsOf: url, error: nil)
+    }()
 
     var scriptsDirectory: URL? {
         try? FileManager.default.url(for: .applicationScriptsDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
@@ -78,7 +86,8 @@ private final class AppearanceController {
     }
 
     var isScriptInstalled: Bool {
-        installedScriptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        guard Self.isSandboxed else { return true }
+        return installedScriptURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
 
     /// Reads the current system appearance locally, without an Apple Event round trip.
@@ -87,6 +96,15 @@ private final class AppearanceController {
     }
 
     func toggle(completion: @escaping (ToggleError?) -> Void) {
+        if !Self.isSandboxed {
+            var error: NSDictionary?
+            bundledScript?.executeAndReturnError(&error)
+            completion(error.map {
+                .scriptFailed(code: $0[NSAppleScript.errorNumber] as? Int ?? 0,
+                              message: $0[NSAppleScript.errorMessage] as? String ?? "Unknown error")
+            })
+            return
+        }
         guard isScriptInstalled, let url = installedScriptURL, let task = try? NSUserAppleScriptTask(url: url) else {
             completion(.notInstalled)
             return
